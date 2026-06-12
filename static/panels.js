@@ -6670,6 +6670,8 @@ async function loadSettingsPanel(){
     if(updateCb){updateCb.checked=settings.check_for_updates!==false;updateCb.addEventListener('change',_schedulePreferencesAutosave,{once:false});}
     const ignoreAgentUpdatesCb=$('settingsIgnoreAgentUpdates');
     if(ignoreAgentUpdatesCb){ignoreAgentUpdatesCb.checked=!!settings.ignore_agent_updates;ignoreAgentUpdatesCb.addEventListener('change',_schedulePreferencesAutosave,{once:false});}
+    const autoApplyUpdatesCb=$('settingsAutoApplyUpdates');
+    if(autoApplyUpdatesCb){autoApplyUpdatesCb.checked=!!settings.auto_apply_updates;autoApplyUpdatesCb.addEventListener('change',_schedulePreferencesAutosave,{once:false});}
     const whatsNewSummaryCb=$('settingsWhatsNewSummary');
     if(whatsNewSummaryCb){whatsNewSummaryCb.checked=!!settings.whats_new_summary_enabled;whatsNewSummaryCb.addEventListener('change',_schedulePreferencesAutosave,{once:false});}
     const soundCb=$('settingsSoundEnabled');
@@ -7829,6 +7831,14 @@ async function checkUpdatesNow(){
         if(status){status.textContent=t('settings_updates_available').replace('{count}',parts.join(', '));status.style.color='var(--accent)';}
         // Also trigger the update banner
         if(typeof _showUpdateBanner==='function') _showUpdateBanner(data);
+        // Show the Apply Update button in settings
+        const applyBtn=$('btnApplyUpdateSettings');
+        if(applyBtn){applyBtn.style.display='';applyBtn._updateData=data;}
+        // Auto-apply if setting is enabled
+        const autoApplyCb=$('settingsAutoApplyUpdates');
+        if(autoApplyCb&&autoApplyCb.checked){
+          _doAutoApplyUpdates(data);
+        }
       } else if(errorParts.length){
         if(status){status.textContent=t('settings_update_check_failed')+': '+errorParts.join(', ');status.style.color='var(--error)';}
       } else {
@@ -7852,6 +7862,50 @@ async function checkUpdatesNow(){
     btn.disabled=false;
     if(spinner) spinner.style.display='none';
     if(label) label.textContent=t('settings_check_now');
+  }
+}
+
+// ── Apply Update from Settings panel ────────────────────────────────────────
+async function applyUpdateFromSettings(){
+  const btn=$('btnApplyUpdateSettings');
+  if(!btn) return;
+  const data=btn._updateData;
+  if(!data) return;
+  const targets=[];
+  if(data.webui&&data.webui.behind>0) targets.push('webui');
+  if(data.agent&&data.agent.behind>0) targets.push('agent');
+  if(!targets.length){showToast(t('settings_up_to_date')||'Already up to date',2000);return;}
+  const confirmed=await showConfirmDialog({
+    title:t('settings_apply_update_confirm_title')||'Apply updates?',
+    message:(t('settings_apply_update_confirm_msg')||'This will update {targets} and restart the server.').replace('{targets}',targets.join(' + ')),
+    confirmLabel:t('settings_apply_update')||'Apply update',
+    danger:false
+  });
+  if(!confirmed) return;
+  for(const target of targets){
+    try{
+      showToast((t('settings_applying_update')||'Applying update: {target}...').replace('{target}',target),3000);
+      await api('/api/updates/apply',{method:'POST',body:JSON.stringify({target}),timeoutMs:120000});
+    }catch(e){
+      showToast((t('settings_apply_update_failed')||'Failed to apply update: {target}').replace('{target}',target),4000,'error');
+      console.warn('[applyUpdateFromSettings]',target,e);
+    }
+  }
+}
+
+async function _doAutoApplyUpdates(data){
+  const targets=[];
+  if(data.webui&&data.webui.behind>0) targets.push('webui');
+  if(data.agent&&data.agent.behind>0) targets.push('agent');
+  if(!targets.length) return;
+  showToast((t('settings_auto_applying')||'Auto-applying updates: {targets}...').replace('{targets}',targets.join(', ')),4000);
+  for(const target of targets){
+    try{
+      await api('/api/updates/apply',{method:'POST',body:JSON.stringify({target}),timeoutMs:120000});
+    }catch(e){
+      showToast((t('settings_auto_apply_failed')||'Auto-apply failed for {target}').replace('{target}',target),4000,'error');
+      console.warn('[_doAutoApplyUpdates]',target,e);
+    }
   }
 }
 
@@ -8117,6 +8171,7 @@ async function saveSettings(andClose){
   body.sync_to_insights=!!($('settingsSyncInsights')||{}).checked;
   body.check_for_updates=!!($('settingsCheckUpdates')||{}).checked;
   body.ignore_agent_updates=!!($('settingsIgnoreAgentUpdates')||{}).checked;
+  body.auto_apply_updates=!!($('settingsAutoApplyUpdates')||{}).checked;
   body.whats_new_summary_enabled=!!($('settingsWhatsNewSummary')||{}).checked;
   body.sound_enabled=!!($('settingsSoundEnabled')||{}).checked;
   body.rtl=!!($('settingsRtl')||{}).checked;

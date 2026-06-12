@@ -685,6 +685,37 @@ def _is_cron_running(job_id: str) -> tuple[bool, float]:
         return True, time.time() - t
 
 
+def _auto_apply_detected_updates(result: dict, include_agent: bool) -> None:
+    """Apply updates in a background thread when auto_apply_updates is enabled.
+
+    Called after check_for_updates detects available updates. Applies webui
+    first (triggers server restart), then agent if applicable. Runs in a
+    daemon thread so the HTTP response returns immediately.
+    """
+    targets = []
+    webui_info = result.get("webui")
+    agent_info = result.get("agent")
+    if isinstance(webui_info, dict) and webui_info.get("behind", 0) > 0:
+        targets.append("webui")
+    if include_agent and isinstance(agent_info, dict) and agent_info.get("behind", 0) > 0:
+        targets.append("agent")
+    if not targets:
+        return
+
+    def _apply_in_background():
+        import threading as _th
+        from api.updates import apply_update
+        for target in targets:
+            try:
+                logger.info("Auto-applying update for %s", target)
+                apply_update(target)
+            except Exception:
+                logger.warning("Auto-apply failed for %s", target, exc_info=True)
+
+    t = threading.Thread(target=_apply_in_background, daemon=True, name="auto-apply-updates")
+    t.start()
+
+
 def _cron_response_marker_index(text: str) -> int:
     """Return the start index of a markdown Response heading, if present."""
     candidates = []
@@ -7189,7 +7220,14 @@ def handle_post(handler, parsed) -> bool:
         force = bool(body.get("force", False))
         from api.updates import check_for_updates
 
-        return j(handler, check_for_updates(force=force, include_agent=include_agent_updates))
+        result = check_for_updates(force=force, include_agent=include_agent_updates)
+
+        # Auto-apply: when the setting is enabled, apply updates server-side
+        # after detection so the user doesn't need to click.
+        if settings.get("auto_apply_updates"):
+            _auto_apply_detected_updates(result, include_agent_updates)
+
+        return j(handler, result)
 
     if parsed.path == "/api/session/recovery/repair-safe":
         from api.session_recovery import repair_safe_session_recovery
